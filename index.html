@@ -2,26 +2,56 @@
 <html lang="zh-Hant">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#ffffff">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="我的美食地圖">
+  <meta name="description" content="記錄自己吃過的店：點了什麼、好不好吃。">
   <title>我的美食地圖</title>
-  <style>
-    html, body { margin: 0; height: 100%; }
-    body {
-      display: flex; align-items: center; justify-content: center; text-align: center;
-      font-family: -apple-system, BlinkMacSystemFont, "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif;
-      background: #fff7f0; color: #3a2a20;
-    }
-    .emoji { font-size: 72px; }
-    h1 { margin: 12px 0 4px; font-size: 28px; }
-    p { margin: 4px 0; color: #8a6d5a; }
-  </style>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="icon" href="icons/favicon-32.png" sizes="32x32" type="image/png">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
+  <link rel="stylesheet" href="css/app.css">
 </head>
 <body>
-  <main>
-    <div class="emoji">🍜</div>
-    <h1>我的美食地圖</h1>
-    <p>測試頁：看到這個畫面，代表網站上線成功了！</p>
-    <p>（第 0 步）</p>
-  </main>
+  <div id="app">
+    <main id="view-map" class="view">
+      <div id="map" aria-label="地圖"></div>
+
+      <header class="topbar">
+        <button type="button" class="searchpill" id="btn-search">
+          <span class="searchpill-icon" aria-hidden="true">🔍</span>
+          <span class="searchpill-title">我的美食地圖</span>
+          <span class="searchpill-hint">搜尋我的店</span>
+        </button>
+      </header>
+
+      <div class="empty-card" id="empty-card" hidden>
+        <div class="empty-emoji" aria-hidden="true">🍜</div>
+        <div class="empty-title">還沒有任何店家</div>
+        <div class="empty-text">按右下角 <b>＋</b> 新增第一間店<br>按 <b>📍</b> 跳到你現在的位置</div>
+        <div class="empty-version" id="app-version"></div>
+      </div>
+
+      <button type="button" class="fab-locate" id="btn-locate" aria-label="跳到我現在的位置">📍</button>
+      <button type="button" class="fab-add" id="btn-add" aria-label="新增店家">＋</button>
+    </main>
+
+    <nav class="tabbar" aria-label="主選單">
+      <button type="button" class="tab is-active" data-tab="map"><span class="tab-icon" aria-hidden="true">🗺️</span>地圖</button>
+      <button type="button" class="tab" data-tab="list"><span class="tab-icon" aria-hidden="true">📋</span>清單</button>
+      <button type="button" class="tab" data-tab="share"><span class="tab-icon" aria-hidden="true">📤</span>分享</button>
+      <button type="button" class="tab" data-tab="backup"><span class="tab-icon" aria-hidden="true">💾</span>備份</button>
+    </nav>
+
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  </div>
+
+  <script src="vendor/leaflet/leaflet.js"></script>
+  <script type="module" src="js/app.js"></script>
 </body>
 </html>
