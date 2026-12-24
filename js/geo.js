@@ -137,15 +137,16 @@ export async function suggestPlaces(query, center) {
     params.set('lon', center.lng.toFixed(5));
   }
   const url = `${PHOTON}?${params}`;
-  for (let attempt = 0; attempt < 2; attempt += 1) {
+  const tries = 3;
+  for (let attempt = 0; attempt < tries; attempt += 1) {
     try {
       const res = await fetch(url, { signal: controller.signal });
       if (!res.ok) throw new Error(`建議服務回應錯誤（${res.status}）`);
       const data = await res.json();
       return (data.features || []).map(photonToResult).filter((r) => r.name && Number.isFinite(r.lat));
     } catch (err) {
-      if (err.name === 'AbortError' || attempt === 1) throw err;
-      await new Promise((r) => setTimeout(r, 600)); // 斷線就再試一次
+      if (err.name === 'AbortError' || attempt === tries - 1) throw err;
+      await new Promise((r) => setTimeout(r, 500 * (attempt + 1))); // 斷線就等一下再試
     }
   }
   return [];
