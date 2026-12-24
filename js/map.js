@@ -188,8 +188,15 @@ export function getCurrentPosition() {
       return;
     }
     locateWaiters.push({ resolve, reject });
-    map.locate({ setView: false, enableHighAccuracy: true, timeout: 15000 });
+    map.locate({ setView: false, enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 });
   });
+}
+
+// 最近一次抓到的位置（沒有就回傳 null）
+export function getLastKnownPosition() {
+  if (!meMarker) return null;
+  const p = meMarker.getLatLng();
+  return { lat: p.lat, lng: p.lng };
 }
 
 function onLocationFound(e) {

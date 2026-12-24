@@ -62,27 +62,22 @@ function toResult(r) {
   };
 }
 
-// 搜尋：以目前地圖畫面附近的結果優先
-export async function searchPlaces(query, bounds) {
+// 完整搜尋（按下「搜尋」時）：以 center 附近的結果優先
+export async function searchPlaces(query, center) {
   const params = new URLSearchParams({
     format: 'jsonv2',
     q: query,
-    limit: '10',
+    limit: '15',
     addressdetails: '1',
     'accept-language': 'zh-TW,zh,en',
   });
-  if (bounds) {
-    params.set('viewbox', [bounds.getWest(), bounds.getSouth(), bounds.getEast(), bounds.getNorth()].join(','));
+  if (center) {
+    const d = 0.3; // 大約 30 公里
+    params.set('viewbox', [center.lng - d, center.lat - d, center.lng + d, center.lat + d].join(','));
     params.set('bounded', '0');
   }
   const list = await politeFetch(`${BASE}/search?${params}`);
-  const seen = new Set();
-  return list.map(toResult).filter((r) => {
-    const key = `${r.name}|${r.lat.toFixed(5)}|${r.lng.toFixed(5)}`;
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
+  return list.map(toResult);
 }
 
 // 由座標查地址（長按放點、用目前位置時）
@@ -98,4 +93,90 @@ export async function reverseGeocode(lat, lng) {
   const r = await politeFetch(`${BASE}/reverse?${params}`);
   if (!r || r.error) return null;
   return toResult(r);
+}
+
+// ===== 邊打字邊建議：Photon（免費、專門給「打一半就找」用） =====
+
+const PHOTON = 'https://photon.komoot.io/api/';
+const OSM_TYPES = { N: 'node', W: 'way', R: 'relation' };
+let photonController = null;
+
+function photonAddress(p) {
+  if (ASIAN_ORDER.has(String(p.countrycode || '').toLowerCase())) {
+    let house = p.housenumber || '';
+    if (house && !/[號号]$/.test(house)) house += '號';
+    const district = /[區鄉鎮市]$/.test(p.district || '') ? p.district : '';
+    const text = [p.city || p.county || p.state || '', district, p.street || '', house].filter(Boolean).join('');
+    if (text) return text;
+  }
+  const street = [p.street, p.housenumber].filter(Boolean).join(' ');
+  return [street, p.city || p.county, p.state, p.country].filter((x) => x && x !== p.name).join(', ');
+}
+
+function photonToResult(f) {
+  const p = f.properties || {};
+  const [lng, lat] = f.geometry?.coordinates || [];
+  return {
+    name: p.name || p.street || '',
+    rawName: p.name || '',
+    address: photonAddress(p),
+    lat: Number(lat),
+    lng: Number(lng),
+    isFood: FOOD_TYPES.has(p.osm_value),
+    osm: p.osm_type && p.osm_id ? { type: OSM_TYPES[p.osm_type] || p.osm_type, id: p.osm_id } : null,
+  };
+}
+
+export async function suggestPlaces(query, center) {
+  photonController?.abort();
+  const controller = new AbortController();
+  photonController = controller;
+  const params = new URLSearchParams({ q: query, limit: '15' });
+  if (center) {
+    params.set('lat', center.lat.toFixed(5));
+    params.set('lon', center.lng.toFixed(5));
+  }
+  const url = `${PHOTON}?${params}`;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const res = await fetch(url, { signal: controller.signal });
+      if (!res.ok) throw new Error(`建議服務回應錯誤（${res.status}）`);
+      const data = await res.json();
+      return (data.features || []).map(photonToResult).filter((r) => r.name && Number.isFinite(r.lat));
+    } catch (err) {
+      if (err.name === 'AbortError' || attempt === 1) throw err;
+      await new Promise((r) => setTimeout(r, 600)); // 斷線就再試一次
+    }
+  }
+  return [];
+}
+
+// ===== 排序：吃的排前面，同一類由近到遠 =====
+
+export function distanceMeters(a, b) {
+  const R = 6371000;
+  const toRad = Math.PI / 180;
+  const dLat = (b.lat - a.lat) * toRad;
+  const dLng = (b.lng - a.lng) * toRad;
+  const x = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * toRad) * Math.cos(b.lat * toRad) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(x));
+}
+
+export function formatDistance(m) {
+  if (!Number.isFinite(m)) return '';
+  if (m < 1000) return `${Math.max(10, Math.round(m / 10) * 10)} 公尺`;
+  if (m < 100000) return `${(m / 1000).toFixed(1)} 公里`;
+  return `${Math.round(m / 1000)} 公里`;
+}
+
+export function rankResults(list, center) {
+  const seen = new Set();
+  const out = [];
+  for (const r of list) {
+    const key = r.osm ? `${r.osm.type}/${r.osm.id}` : `${r.name}|${r.lat.toFixed(4)}|${r.lng.toFixed(4)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ ...r, distance: center ? distanceMeters(center, r) : NaN });
+  }
+  return out.sort((a, b) => (b.isFood - a.isFood) || ((a.distance || 0) - (b.distance || 0)));
 }

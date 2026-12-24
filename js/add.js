@@ -1,12 +1,12 @@
 // 新增店家的三種方式：搜尋、長按地圖放點、用我現在的位置
 // 選好位置後，地圖上會出現可以拖動的圖釘和確認卡片，確認後再填表單。
-import { html, escapeHtml, toast } from './ui.js';
+import { html, escapeHtml, toast, ratingLevel, firstChar } from './ui.js';
 import { openPage, closeSheet } from './sheet.js';
-import { searchPlaces, reverseGeocode } from './geo.js';
-import { getMap, showTempPin, clearTempPin, getTempPinLatLng, getCurrentPosition } from './map.js';
+import { searchPlaces, suggestPlaces, rankResults, formatDistance, distanceMeters, reverseGeocode } from './geo.js';
+import { getMap, showTempPin, clearTempPin, getTempPinLatLng, getCurrentPosition, getLastKnownPosition } from './map.js';
 import { openNewPlaceForm } from './forms.js';
 import { savePlace } from './db.js';
-import { refresh } from './store.js';
+import { refresh, getPlaces } from './store.js';
 
 let card = null;
 
@@ -141,15 +141,38 @@ export async function startPlacingAtMyLocation() {
 }
 
 // ===== 新增店家：搜尋頁 =====
+// 邊打字邊跳出建議（Photon），按「搜尋」再加上完整搜尋（Nominatim）。
+// 吃的排前面，同一類由近到遠；你地圖上已經有的店會先列出來。
+
+const SUGGEST_DELAY_MS = 300;
+const BOPOMOFO = /[\u3100-\u312F\u31A0-\u31BF\u02C7\u02CA\u02CB\u02D9]/; // 注音符號（還在選字）
+
+// 決定「附近」的中心：有定位用定位，沒有就用地圖中心
+async function findCenter() {
+  const me = getLastKnownPosition();
+  if (me) return { ...me, isMe: true };
+  try {
+    const st = await navigator.permissions?.query({ name: 'geolocation' });
+    if (st?.state === 'granted') {
+      const p = await getCurrentPosition();
+      return { ...p, isMe: true };
+    }
+  } catch (_) { /* 不支援就用地圖中心 */ }
+  const c = getMap().getCenter();
+  return { lat: c.lat, lng: c.lng, isMe: false };
+}
 
 export function openAddPage() {
   const body = html(`
     <div class="add-page">
       <form class="search-form" role="search">
-        <input class="input" type="search" placeholder="輸入店名或地址" enterkeyhint="search" autocomplete="off">
+        <input class="input" type="search" placeholder="輸入店名或地址，打一半也可以" enterkeyhint="search" autocomplete="off" autocorrect="off" spellcheck="false">
         <button type="submit" class="btn btn-primary">搜尋</button>
       </form>
+      <div class="near-hint"></div>
+      <div class="mine-results"></div>
       <div class="search-results"></div>
+      <div class="search-status"></div>
       <div class="add-alt">
         <div class="add-alt-title">搜不到？換個方法</div>
         <button type="button" class="alt-btn" data-act="gps">
@@ -164,55 +187,179 @@ export function openAddPage() {
     </div>`);
   const form = body.querySelector('.search-form');
   const input = form.querySelector('input');
+  const nearHint = body.querySelector('.near-hint');
+  const mineBox = body.querySelector('.mine-results');
   const results = body.querySelector('.search-results');
+  const status = body.querySelector('.search-status');
 
   const page = openPage({ title: '新增店家', body });
   setTimeout(() => input.focus(), 350);
 
+  let center = null;
+  let lastQuery = '';
+  let requestId = 0;
+  let timer = null;
+
+  // ----- 「附近」的中心 -----
+  const showCenterHint = () => {
+    if (!center) {
+      nearHint.innerHTML = '<span class="near-dot">⏳</span>正在確認你的位置…';
+      return;
+    }
+    if (center.isMe) {
+      nearHint.innerHTML = '<span class="near-dot">📍</span>以你現在的位置為中心，近的排前面';
+    } else {
+      nearHint.innerHTML = '<span class="near-dot">🗺️</span>以地圖中心為準 · <button type="button" class="link-btn" data-act="use-me">改用我現在的位置</button>';
+      nearHint.querySelector('[data-act="use-me"]').addEventListener('click', async () => {
+        nearHint.innerHTML = '<span class="near-dot">⏳</span>正在找你的位置…';
+        try {
+          const p = await getCurrentPosition();
+          center = { ...p, isMe: true };
+        } catch (err) {
+          toast(err.message, 5000);
+        }
+        showCenterHint();
+        if (input.value.trim()) runSuggest(input.value.trim(), { force: true });
+      });
+    }
+  };
+  showCenterHint();
+  const centerReady = findCenter().then((c) => {
+    center = c;
+    showCenterHint();
+    return c;
+  });
+
+  // ----- 你地圖上已經有的店 -----
+  const showMine = (q) => {
+    const key = q.toLowerCase();
+    const mine = key ? getPlaces().filter((p) => p.name.toLowerCase().includes(key)).slice(0, 5) : [];
+    if (!mine.length) {
+      mineBox.replaceChildren();
+      return;
+    }
+    mineBox.replaceChildren(html('<div class="results-title">你地圖上已經有</div>'), ...mine.map((p) => {
+      const item = html(`
+        <button type="button" class="result result-mine">
+          <span class="mini-bubble level-${ratingLevel(p.rating)}">${escapeHtml(firstChar(p.name))}</span>
+          <span class="result-text">
+            <span class="result-name"></span>
+            <span class="result-addr"></span>
+          </span>
+          <span class="result-dist"></span>
+        </button>`);
+      item.querySelector('.result-name').textContent = p.name;
+      item.querySelector('.result-addr').textContent = p.address || '';
+      item.querySelector('.result-dist').textContent = center ? formatDistance(distanceMeters(center, p)) : '';
+      item.addEventListener('click', () => {
+        page.close();
+        document.dispatchEvent(new CustomEvent('open-place', { detail: p.id }));
+      });
+      return item;
+    }));
+  };
+
+  // ----- 顯示搜尋結果 -----
+  const showResults = (list) => {
+    if (!list.length) {
+      results.replaceChildren();
+      return;
+    }
+    results.replaceChildren(html('<div class="results-title">搜尋結果</div>'), ...list.map((r) => {
+      const item = html(`
+        <button type="button" class="result">
+          <span class="result-icon">${r.isFood ? '🍽️' : '📍'}</span>
+          <span class="result-text">
+            <span class="result-name"></span>
+            <span class="result-addr"></span>
+          </span>
+          <span class="result-dist"></span>
+        </button>`);
+      item.querySelector('.result-name').textContent = r.name;
+      item.querySelector('.result-addr').textContent = r.address;
+      item.querySelector('.result-dist').textContent = formatDistance(r.distance);
+      item.addEventListener('click', () => {
+        page.close();
+        startPlacing({ lat: r.lat, lng: r.lng, name: r.rawName, address: r.address, source: 'search', osm: r.osm });
+      });
+      return item;
+    }));
+  };
+
+  let current = []; // 目前顯示的結果（建議＋完整搜尋合併）
+
+  // ----- 邊打字邊建議 -----
+  async function runSuggest(q, { force = false } = {}) {
+    if (!force && q === lastQuery) return;
+    lastQuery = q;
+    const my = ++requestId;
+    status.textContent = '找找看…';
+    const c = await centerReady;
+    try {
+      const list = await suggestPlaces(q, center || c);
+      if (my !== requestId) return;
+      current = rankResults(list, center || c).slice(0, 12);
+      showResults(current);
+      status.innerHTML = current.length ? '' : '還沒找到，可以按「<b>搜尋</b>」找更多，或用下面的方法。';
+    } catch (err) {
+      if (err.name === 'AbortError' || my !== requestId) return;
+      status.innerHTML = '自動建議暫時連不上，請按「<b>搜尋</b>」。';
+    }
+  }
+
+  const onType = () => {
+    const q = input.value.trim();
+    showMine(q);
+    clearTimeout(timer);
+    if (!q) {
+      requestId += 1;
+      lastQuery = '';
+      current = [];
+      showResults([]);
+      status.textContent = '';
+      return;
+    }
+    if (BOPOMOFO.test(q)) return; // 注音還沒選字，先不要搜
+    timer = setTimeout(() => runSuggest(q), SUGGEST_DELAY_MS);
+  };
+  let composing = false;
+  input.addEventListener('compositionstart', () => { composing = true; });
+  input.addEventListener('compositionend', () => { composing = false; onType(); });
+  input.addEventListener('input', (e) => {
+    if (composing || e.isComposing) return;
+    onType();
+  });
+
+  // ----- 按「搜尋」：建議＋完整搜尋一起找 -----
   let searching = false;
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const q = input.value.trim();
     if (!q || searching) return;
     searching = true;
+    clearTimeout(timer);
     input.blur();
-    results.innerHTML = '<p class="search-msg">搜尋中…</p>';
-    try {
-      const list = await searchPlaces(q, getMap().getBounds());
-      if (!list.length) {
-        results.innerHTML = `<p class="search-msg">找不到「${escapeHtml(q)}」。<br>OpenStreetMap 沒有收錄很多小店，可以試試輸入<b>地址</b>，或用下面的方法。</p>`;
-      } else {
-        results.replaceChildren(...list.map((r) => {
-          const item = html(`
-            <button type="button" class="result">
-              <span class="result-icon">${r.isFood ? '🍽️' : '📍'}</span>
-              <span class="result-text">
-                <span class="result-name"></span>
-                <span class="result-addr"></span>
-              </span>
-            </button>`);
-          item.querySelector('.result-name').textContent = r.name;
-          item.querySelector('.result-addr').textContent = r.address;
-          item.addEventListener('click', () => {
-            page.close();
-            startPlacing({
-              lat: r.lat,
-              lng: r.lng,
-              name: r.rawName,
-              address: r.address,
-              source: 'search',
-              osm: r.osm,
-            });
-          });
-          return item;
-        }));
-      }
-    } catch (err) {
-      results.innerHTML = navigator.onLine
-        ? `<p class="search-msg">搜尋失敗，請稍後再試。（${escapeHtml(err.message)}）</p>`
-        : '<p class="search-msg">搜尋需要網路連線。沒有網路的話，可以用下面的方法放點。</p>';
-    }
+    showMine(q);
+    const my = ++requestId;
+    lastQuery = q;
+    status.textContent = '搜尋中…';
+    const c = await centerReady;
+    const where = center || c;
+    const [a, b] = await Promise.allSettled([suggestPlaces(q, where), searchPlaces(q, where)]);
     searching = false;
+    if (my !== requestId) return;
+    const list = [...(a.status === 'fulfilled' ? a.value : []), ...(b.status === 'fulfilled' ? b.value : [])];
+    current = rankResults(list, where).slice(0, 15);
+    showResults(current);
+    if (current.length) {
+      status.textContent = '';
+    } else if (a.status === 'rejected' && b.status === 'rejected') {
+      status.innerHTML = navigator.onLine
+        ? '搜尋服務暫時連不上，請稍後再試，或用下面的方法放點。'
+        : '搜尋需要網路連線。沒有網路的話，可以用下面的方法放點。';
+    } else {
+      status.innerHTML = `找不到「${escapeHtml(q)}」。<br>OpenStreetMap 沒有收錄很多小店，可以試試輸入<b>地址</b>，或用下面的方法。`;
+    }
   });
 
   body.querySelector('[data-act="gps"]').addEventListener('click', () => {
