@@ -1,7 +1,11 @@
 // 我的美食地圖：程式進入點
 import { APP_VERSION } from './config.js';
-import { createMap, locateMe } from './map.js';
+import { createMap, getMap, locateMe, renderPlaces, fitToPlaces, hasSavedView, onLongPress } from './map.js';
 import { toast } from './ui.js';
+import { refresh } from './store.js';
+import { openPlaceDetail } from './detail.js';
+import { openAddPage, startPlacing, isPlacing } from './add.js';
+import { closeSheet } from './sheet.js';
 
 function initTabs() {
   const comingSoon = {
@@ -20,8 +24,24 @@ function initTabs() {
 
 function initButtons() {
   document.getElementById('btn-locate').addEventListener('click', (e) => locateMe(e.currentTarget));
-  document.getElementById('btn-add').addEventListener('click', () => toast('「新增店家」在第 2 步會做好'));
+  document.getElementById('btn-add').addEventListener('click', openAddPage);
   document.getElementById('btn-search').addEventListener('click', () => toast('「搜尋我的店」在第 4 步會做好'));
+}
+
+function initMapEvents() {
+  const map = getMap();
+  // 長按地圖（電腦：右鍵）→ 在那裡新增店家
+  onLongPress((lat, lng) => startPlacing({ lat, lng, source: 'pin' }));
+  // 點地圖空白處 → 關掉店家卡片
+  map.on('click', () => {
+    if (!isPlacing()) closeSheet();
+  });
+}
+
+function onPlacesChanged(places) {
+  renderPlaces(places, (id) => openPlaceDetail(id));
+  document.getElementById('empty-card').hidden = places.length > 0;
+  document.getElementById('legend').hidden = places.length === 0;
 }
 
 function registerServiceWorker() {
@@ -32,12 +52,24 @@ function registerServiceWorker() {
   else window.addEventListener('load', register);
 }
 
-function main() {
+async function main() {
   document.getElementById('app-version').textContent = `版本 ${APP_VERSION}`;
   createMap('map');
-  document.getElementById('empty-card').hidden = false;
   initTabs();
   initButtons();
+  initMapEvents();
+
+  document.addEventListener('places-changed', (e) => onPlacesChanged(e.detail));
+  document.addEventListener('open-place', (e) => openPlaceDetail(e.detail));
+
+  try {
+    const places = await refresh();
+    if (!hasSavedView() && places.length) fitToPlaces(places);
+  } catch (err) {
+    console.error(err);
+    toast('讀取資料失敗：' + (err.message || err), 6000);
+  }
+
   registerServiceWorker();
 }
 

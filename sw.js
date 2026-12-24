@@ -2,7 +2,7 @@
 // 策略：有網路就拿最新版（並順便存起來），沒網路才用存起來的版本。
 // 地圖圖磚、搜尋等外部網站的請求不經過這裡。
 
-const VERSION = '0.1.0';
+const VERSION = '0.2.0';
 const CACHE = `food-map-${VERSION}`;
 
 const APP_FILES = [
@@ -11,9 +11,18 @@ const APP_FILES = [
   'manifest.webmanifest',
   'css/app.css',
   'js/app.js',
+  'js/add.js',
   'js/config.js',
+  'js/db.js',
+  'js/detail.js',
+  'js/forms.js',
+  'js/geo.js',
   'js/map.js',
+  'js/photos.js',
+  'js/sheet.js',
+  'js/store.js',
   'js/ui.js',
+  'js/viewer.js',
   'vendor/leaflet/leaflet.js',
   'vendor/leaflet/leaflet.css',
   'icons/icon.svg',

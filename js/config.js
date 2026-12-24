@@ -1,5 +1,5 @@
 // 全站共用設定
-export const APP_VERSION = '0.1.0';
+export const APP_VERSION = '0.2.0';
 
 // 地圖底圖：OpenStreetMap（免費、不需要 API key）
 export const TILE_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
