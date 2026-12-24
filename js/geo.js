@@ -17,10 +17,28 @@ async function politeFetch(url) {
 
 const ASIAN_ORDER = new Set(['tw', 'cn', 'hk', 'mo', 'jp', 'kr']);
 
+// ===== 搜尋結果的語言：中文（當地名稱）或 English，會記在手機裡 =====
+
+const LANG_KEY = 'foodmap.searchLang';
+export const SEARCH_LANGS = { zh: '中文', en: 'English' };
+
+export function getSearchLang() {
+  const v = localStorage.getItem(LANG_KEY);
+  return v in SEARCH_LANGS ? v : 'zh';
+}
+
+export function setSearchLang(lang) {
+  if (lang in SEARCH_LANGS) localStorage.setItem(LANG_KEY, lang);
+}
+
+function nominatimLang() {
+  return getSearchLang() === 'en' ? 'en' : 'zh-TW,zh,en';
+}
+
 // 把 Nominatim 的結果整理成好讀的地址
 export function formatAddress(result) {
   const a = result.address || {};
-  if (ASIAN_ORDER.has(a.country_code)) {
+  if (getSearchLang() === 'zh' && ASIAN_ORDER.has(a.country_code)) {
     let house = a.house_number || '';
     if (house && !/[號号]$/.test(house)) house += '號';
     const parts = [
@@ -69,7 +87,7 @@ export async function searchPlaces(query, center) {
     q: query,
     limit: '15',
     addressdetails: '1',
-    'accept-language': 'zh-TW,zh,en',
+    'accept-language': nominatimLang(),
   });
   if (center) {
     const d = 0.3; // 大約 30 公里
@@ -88,7 +106,7 @@ export async function reverseGeocode(lat, lng) {
     lon: String(lng),
     zoom: '18',
     addressdetails: '1',
-    'accept-language': 'zh-TW,zh,en',
+    'accept-language': nominatimLang(),
   });
   const r = await politeFetch(`${BASE}/reverse?${params}`);
   if (!r || r.error) return null;
@@ -102,15 +120,17 @@ const OSM_TYPES = { N: 'node', W: 'way', R: 'relation' };
 let photonController = null;
 
 function photonAddress(p) {
-  if (ASIAN_ORDER.has(String(p.countrycode || '').toLowerCase())) {
+  if (getSearchLang() === 'zh' && ASIAN_ORDER.has(String(p.countrycode || '').toLowerCase())) {
     let house = p.housenumber || '';
     if (house && !/[號号]$/.test(house)) house += '號';
     const district = /[區鄉鎮市]$/.test(p.district || '') ? p.district : '';
     const text = [p.city || p.county || p.state || '', district, p.street || '', house].filter(Boolean).join('');
     if (text) return text;
   }
-  const street = [p.street, p.housenumber].filter(Boolean).join(' ');
-  return [street, p.city || p.county, p.state, p.country].filter((x) => x && x !== p.name).join(', ');
+  const street = p.housenumber ? `No. ${p.housenumber}, ${p.street || ''}` : (p.street || '');
+  return [street, p.district, p.city || p.county || p.state]
+    .filter((x, i, arr) => x && x !== p.name && arr.indexOf(x) === i)
+    .join(', ');
 }
 
 function photonToResult(f) {
@@ -131,7 +151,8 @@ export async function suggestPlaces(query, center) {
   photonController?.abort();
   const controller = new AbortController();
   photonController = controller;
-  const params = new URLSearchParams({ q: query, limit: '15' });
+  // lang=default：用當地名稱（台灣就是中文），不管手機設成什麼語言
+  const params = new URLSearchParams({ q: query, limit: '15', lang: getSearchLang() === 'en' ? 'en' : 'default' });
   if (center) {
     params.set('lat', center.lat.toFixed(5));
     params.set('lon', center.lng.toFixed(5));

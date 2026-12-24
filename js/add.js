@@ -2,7 +2,10 @@
 // 選好位置後，地圖上會出現可以拖動的圖釘和確認卡片，確認後再填表單。
 import { html, escapeHtml, toast, ratingLevel, firstChar } from './ui.js';
 import { openPage, closeSheet } from './sheet.js';
-import { searchPlaces, suggestPlaces, rankResults, formatDistance, distanceMeters, reverseGeocode } from './geo.js';
+import {
+  searchPlaces, suggestPlaces, rankResults, formatDistance, distanceMeters, reverseGeocode,
+  getSearchLang, setSearchLang, SEARCH_LANGS,
+} from './geo.js';
 import { getMap, showTempPin, clearTempPin, getTempPinLatLng, getCurrentPosition, getLastKnownPosition } from './map.js';
 import { openNewPlaceForm } from './forms.js';
 import { savePlace } from './db.js';
@@ -147,17 +150,7 @@ export async function startPlacingAtMyLocation() {
 const SUGGEST_DELAY_MS = 300;
 const BOPOMOFO = /[\u3100-\u312F\u31A0-\u31BF\u02C7\u02CA\u02CB\u02D9]/; // 注音符號（還在選字）
 
-// 決定「附近」的中心：有定位用定位，沒有就用地圖中心
-async function findCenter() {
-  const me = getLastKnownPosition();
-  if (me) return { ...me, isMe: true };
-  try {
-    const st = await navigator.permissions?.query({ name: 'geolocation' });
-    if (st?.state === 'granted') {
-      const p = await getCurrentPosition();
-      return { ...p, isMe: true };
-    }
-  } catch (_) { /* 不支援就用地圖中心 */ }
+function mapCenter() {
   const c = getMap().getCenter();
   return { lat: c.lat, lng: c.lng, isMe: false };
 }
@@ -169,7 +162,13 @@ export function openAddPage() {
         <input class="input" type="search" placeholder="輸入店名或地址，打一半也可以" enterkeyhint="search" autocomplete="off" autocorrect="off" spellcheck="false">
         <button type="submit" class="btn btn-primary">搜尋</button>
       </form>
-      <div class="near-hint"></div>
+      <div class="search-options">
+        <div class="near-hint"></div>
+        <div class="lang-switch" role="radiogroup" aria-label="搜尋結果的語言">
+          <span class="lang-label">語言</span>
+          ${Object.entries(SEARCH_LANGS).map(([k, v]) => `<button type="button" class="lang-btn" data-lang="${k}">${v}</button>`).join('')}
+        </div>
+      </div>
       <div class="mine-results"></div>
       <div class="search-results"></div>
       <div class="search-status"></div>
@@ -195,40 +194,61 @@ export function openAddPage() {
   const page = openPage({ title: '新增店家', body });
   setTimeout(() => input.focus(), 350);
 
-  let center = null;
+  // 「附近」的中心：已經有定位就直接用；沒有的話先用地圖中心，同時去抓你的位置
+  const known = getLastKnownPosition();
+  let center = known ? { ...known, isMe: true } : mapCenter();
+  let locating = !known;
   let lastQuery = '';
   let requestId = 0;
   let timer = null;
 
-  // ----- 「附近」的中心 -----
   const showCenterHint = () => {
-    if (!center) {
-      nearHint.innerHTML = '<span class="near-dot">⏳</span>正在確認你的位置…';
+    if (locating) {
+      nearHint.innerHTML = '<span class="near-dot">⏳</span>正在找你的位置…';
       return;
     }
     if (center.isMe) {
-      nearHint.innerHTML = '<span class="near-dot">📍</span>以你現在的位置為中心，近的排前面';
-    } else {
-      nearHint.innerHTML = '<span class="near-dot">🗺️</span>以地圖中心為準 · <button type="button" class="link-btn" data-act="use-me">改用我現在的位置</button>';
-      nearHint.querySelector('[data-act="use-me"]').addEventListener('click', async () => {
-        nearHint.innerHTML = '<span class="near-dot">⏳</span>正在找你的位置…';
-        try {
-          const p = await getCurrentPosition();
-          center = { ...p, isMe: true };
-        } catch (err) {
-          toast(err.message, 5000);
-        }
-        showCenterHint();
-        if (input.value.trim()) runSuggest(input.value.trim(), { force: true });
-      });
+      nearHint.innerHTML = '<span class="near-dot">📍</span>以你的位置為中心，近的排前面';
+      return;
     }
+    nearHint.innerHTML = '<span class="near-dot">🗺️</span>以地圖中心為準 · <button type="button" class="link-btn" data-act="use-me">改用我的位置</button>';
+    nearHint.querySelector('[data-act="use-me"]').addEventListener('click', () => locate({ manual: true }));
   };
-  showCenterHint();
-  const centerReady = findCenter().then((c) => {
-    center = c;
+
+  const rerun = () => {
+    const q = input.value.trim();
+    if (q && !BOPOMOFO.test(q)) runSuggest(q, { force: true });
+  };
+
+  async function locate({ manual = false } = {}) {
+    locating = true;
     showCenterHint();
-    return c;
+    try {
+      const p = await getCurrentPosition();
+      center = { ...p, isMe: true };
+    } catch (err) {
+      if (manual) toast(err.message, 5000);
+    }
+    locating = false;
+    showCenterHint();
+    rerun();
+  }
+
+  showCenterHint();
+  if (!known) locate();
+
+  // ----- 搜尋結果的語言 -----
+  const langBox = body.querySelector('.lang-switch');
+  const paintLang = () => langBox.querySelectorAll('.lang-btn')
+    .forEach((b) => b.classList.toggle('is-on', b.dataset.lang === getSearchLang()));
+  langBox.addEventListener('click', (e) => {
+    const b = e.target.closest('.lang-btn');
+    if (!b || b.dataset.lang === getSearchLang()) return;
+    setSearchLang(b.dataset.lang);
+    paintLang();
+    rerun();
   });
+  paintLang();
 
   // ----- 你地圖上已經有的店 -----
   const showMine = (q) => {
@@ -294,11 +314,11 @@ export function openAddPage() {
     lastQuery = q;
     const my = ++requestId;
     status.textContent = '找找看…';
-    const c = await centerReady;
     try {
-      const list = await suggestPlaces(q, center || c);
+      const where = center;
+      const list = await suggestPlaces(q, where);
       if (my !== requestId) return;
-      current = rankResults(list, center || c).slice(0, 12);
+      current = rankResults(list, where).slice(0, 12);
       showResults(current);
       status.innerHTML = current.length ? '' : '還沒找到，可以按「<b>搜尋</b>」找更多，或用下面的方法。';
     } catch (err) {
@@ -343,8 +363,7 @@ export function openAddPage() {
     const my = ++requestId;
     lastQuery = q;
     status.textContent = '搜尋中…';
-    const c = await centerReady;
-    const where = center || c;
+    const where = center;
     const [a, b] = await Promise.allSettled([suggestPlaces(q, where), searchPlaces(q, where)]);
     searching = false;
     if (my !== requestId) return;
